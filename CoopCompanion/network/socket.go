@@ -2,42 +2,64 @@ package network
 
 import (
 	"alice-coop-companion/config"
+	"alice-coop-companion/network/messages"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
-type PlayerType string
 type SocketClient struct {
-	PlayerType  PlayerType
+	PlayerType  messages.PlayerType
 	ConnectedAt time.Time
+	LastSeen    time.Time
 	addr        *net.UDPAddr
 }
 type Session struct {
 	ID        string
 	CreatedAt time.Time
-	Version   GameVersionHash
+	Version   messages.GameVersionHash
 	Clients   []SocketClient
 }
 
 const (
 	serverAddress string = "0.0.0.0"
-
-	playerTypeHost PlayerType = "host"
-	playerTypeJoin PlayerType = "join"
 )
 
 var (
-	conn     *net.UDPConn
-	sessions = map[string]Session{}
+	conn         *net.UDPConn
+	sessionMutex = sync.RWMutex{}
+	sessions     = map[string]Session{}
 )
 
+func ClientHeartbeatCheck() {
+	logger := config.GetLogger()
+	sessionMutex.RLock()
+	defer sessionMutex.RUnlock()
+	for sID, session := range sessions {
+		for i, client := range session.Clients {
+			if time.Since(client.LastSeen) > 60*time.Second {
+				logger.Info(fmt.Sprintf("Client %s is offline", client.addr))
+				session.Clients = append(session.Clients[:i], session.Clients[i+1:]...)
+				sessions[session.ID] = session
+			}
+		}
+		if len(session.Clients) == 0 {
+			logger.Info(fmt.Sprintf("Session %s has no clients, deleting session", sID))
+			delete(sessions, sID)
+		}
+	}
+}
+
 func createSessionID() string {
-	chars := "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	chars := []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+	rand.Shuffle(len(chars), func(i, j int) { chars[i], chars[j] = chars[j], chars[i] })
 	var id strings.Builder
 	for i := range 14 {
 		if i == 4 || i == 10 {
@@ -49,6 +71,8 @@ func createSessionID() string {
 }
 
 func GetClientSessionFunc(s func(Session) bool, c func(SocketClient) bool) (string, *Session, int, *SocketClient) {
+	sessionMutex.RLock()
+	defer sessionMutex.RUnlock()
 	for sID, session := range sessions {
 		if s(session) {
 			for index, client := range session.Clients {
@@ -62,6 +86,8 @@ func GetClientSessionFunc(s func(Session) bool, c func(SocketClient) bool) (stri
 }
 
 func GetClientFunc(s Session, f func(SocketClient) bool) (int, *SocketClient) {
+	sessionMutex.RLock()
+	defer sessionMutex.RUnlock()
 	for index, client := range s.Clients {
 		if f(client) {
 			return index, &client
@@ -83,12 +109,35 @@ func SocketListen(port int) error {
 }
 
 func SocketClose() {
-	if conn != nil {
-		conn.Close()
+	if conn == nil {
+		return
 	}
+	sessionMutex.Lock()
+	defer sessionMutex.Unlock()
+	var wg sync.WaitGroup
+	for _, session := range sessions {
+		wg.Add(1)
+		go func(s Session) {
+			defer wg.Done()
+			for _, client := range s.Clients {
+				SocketSend(
+					&client,
+					&messages.SocketData{
+						Type: messages.ServerEventTypeForceDisconnect,
+						Data: messages.ServerEventDataForceDisconnect{
+							Reason: "Server is shutting down",
+						},
+					},
+				)
+			}
+			delete(sessions, s.ID)
+		}(session)
+	}
+	wg.Wait()
+	conn.Close()
 }
 
-func SocketRecv() (*Session, *SocketClient, *SocketData) {
+func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 	logger := config.GetLogger()
 	if conn == nil {
 		logger.Error("Socket is not initialized")
@@ -110,8 +159,10 @@ func SocketRecv() (*Session, *SocketClient, *SocketData) {
 		logger.Error(fmt.Sprintf("Error receiving data: %v", err))
 		return nil, nil, nil
 	}
+	rawData := json.RawMessage(bytes.TrimSpace(b[:n]))
+	logger.Debug(fmt.Sprintf("Received %d bytes from %s: %s", n, addr, rawData))
 
-	data := new(SocketData)
+	data := new(messages.SocketData)
 	if err := json.Unmarshal(b[:n], data); err != nil {
 		logger.Error(fmt.Sprintf("Error unmarshaling data: %v", err))
 		return nil, nil, nil
@@ -122,79 +173,140 @@ func SocketRecv() (*Session, *SocketClient, *SocketData) {
 	}
 
 	// Determine which client sent the data
-	isAlreadyInSession := false
-	for _, session := range sessions {
-		for _, client := range session.Clients {
-			if client.addr.String() == addr.String() {
-				isAlreadyInSession = true
-				break
-			}
-		}
-		if isAlreadyInSession {
-			break
-		}
-	}
-	if !isAlreadyInSession && (data.Type == socketDataTypeJoin || data.Type == socketDataTypeHost) {
+	sID, _, playerIndex, _ := GetClientSessionFunc(
+		func(s Session) bool { return true }, // Match any session
+		func(c SocketClient) bool { return c.addr.String() == addr.String() },
+	)
+
+	// Handle new player joining a session or creating a new session
+	if playerIndex == -1 && (data.Type == messages.ClientEventTypeJoin || data.Type == messages.ClientEventTypeHost) {
+		sessionMutex.Lock()
 		switch data.Type {
-		case socketDataTypeJoin:
-			logger.Info(fmt.Sprintf("Player joining session: %s", addr))
-			session, ok := sessions[data.SessionID]
+		case messages.ClientEventTypeJoin:
+			sessionID := data.Data.(messages.ClientEventDataJoin).SessionID
+			logger.Info(fmt.Sprintf("[%s] Player joining session: %s", sessionID, addr))
+			session, ok := sessions[sessionID]
 			if !ok {
-				logger.Error(fmt.Sprintf("Session %s does not exist", data.SessionID))
+				logger.Error(fmt.Sprintf("[%s] Session does not exist", sessionID))
+				sessionMutex.Unlock()
 				return nil, nil, nil
 			}
 			if len(session.Clients) >= 2 {
-				logger.Error(fmt.Sprintf("Session %s is full", data.SessionID))
-				SocketSend(&SocketClient{addr: addr}, &SocketData{Type: socketDataTypeJoinDeclined})
+				logger.Error(fmt.Sprintf("[%s] Session is full", sessionID))
+				SocketSend(
+					&SocketClient{addr: addr},
+					&messages.SocketData{
+						Type: messages.ServerEventTypeJoinDeclined,
+						Data: messages.ServerEventDataJoinDeclined{Reason: "Session is full", SessionID: sessionID},
+					},
+				)
+				sessionMutex.Unlock()
 				return nil, nil, nil
 			}
-			session.Clients = append(session.Clients, SocketClient{addr: addr, ConnectedAt: time.Now(), PlayerType: playerTypeJoin})
-			sessions[data.SessionID] = session
-		case socketDataTypeHost:
-			logger.Info(fmt.Sprintf("Creating new session for host: %s", addr))
+			now := time.Now()
+			client := SocketClient{addr: addr, ConnectedAt: now, LastSeen: now, PlayerType: messages.PlayerTypePartner}
+			session.Clients = append(session.Clients, client)
+			sessions[sessionID] = session
+			SocketSend(
+				&session.Clients[0],
+				// TODO: Add configurable player name
+				&messages.SocketData{Type: messages.ServerEventTypePlayerJoined},
+			)
+			SocketSend(
+				&client,
+				&messages.SocketData{
+					Type: messages.ServerEventTypeJoinAccepted,
+					Data: messages.ServerEventDataJoinAccepted{SessionID: sessionID},
+				},
+			)
+		case messages.ClientEventTypeHost:
 			sessionID := createSessionID()
+			for {
+				// loop until we find a unique session ID
+				if _, exists := sessions[sessionID]; !exists {
+					break
+				}
+				sessionID = createSessionID()
+			}
+			logger.Info(fmt.Sprintf("[%s] Creating new session for host: %s", sessionID, addr))
+			now := time.Now()
+			client := SocketClient{addr: addr, ConnectedAt: now, LastSeen: now, PlayerType: messages.PlayerTypeHost}
 			sessions[sessionID] = Session{
 				ID:        sessionID,
-				CreatedAt: time.Now(),
+				CreatedAt: now,
 				Version:   data.Version,
-				Clients:   []SocketClient{{addr: addr, ConnectedAt: time.Now(), PlayerType: playerTypeHost}},
+				Clients:   []SocketClient{client},
 			}
+			SocketSend(
+				&client,
+				&messages.SocketData{
+					Type: messages.ServerEventTypeJoinAccepted,
+					Data: messages.ServerEventDataJoinAccepted{SessionID: sessionID},
+				},
+			)
 		}
-	} else {
-		logger.Error(fmt.Sprintf("Ignoring data from already connected host: %s", addr))
+		sessionMutex.Unlock()
+	} else if data.Type == messages.ClientEventTypeHeartbeat {
+		sessionMutex.Lock()
+		defer sessionMutex.Unlock()
+		sessions[sID].Clients[playerIndex].LastSeen = time.Now()
+		logger.Debug(fmt.Sprintf("[%s] Heartbeat received from %s", sID, addr))
+		// We don't want to forward heartbeat messages to the other client
 		return nil, nil, nil
 	}
 
+	// Get the newly joined client session and player information
 	sID, session, playerIndex, player := GetClientSessionFunc(
 		func(s Session) bool { return true }, // Match any session
 		func(c SocketClient) bool { return c.addr.String() == addr.String() },
 	)
 
 	if sID == "" || session == nil || playerIndex == -1 || player == nil {
-		logger.Error(fmt.Sprintf("Ignoring data from unknown client: %s", addr))
+		logger.Error(fmt.Sprintf("Ignoring data from unknown client %s", addr))
 		return nil, nil, nil
 	}
 
+	// Handle actual events from clients
+	sessionMutex.Lock()
 	switch data.Type {
-	case socketDataTypeLeave:
-		logger.Info(fmt.Sprintf("Client %s left the game", addr))
+	case messages.ClientEventTypeLeave:
+		sessionID := data.Data.(messages.ClientEventDataLeave).SessionID
+		if sessionID != sID {
+			logger.Error(fmt.Sprintf("[%s] Player %s sent leave event for wrong session %s", sID, addr, sessionID))
+			sessionMutex.Unlock()
+			return nil, nil, nil
+		}
+		logger.Info(fmt.Sprintf("[%s] Client %s left the game", sID, addr))
 		if len(session.Clients) == 1 {
 			delete(sessions, sID)
-			logger.Info(fmt.Sprintf("Last client left, deleting session %s", sID))
-		} else if player.PlayerType == playerTypeHost {
+			logger.Info(fmt.Sprintf("[%s] Last player left, deleting session", sID))
+		} else if player.PlayerType == messages.PlayerTypeHost {
+			// leavingClient := session.Clients[playerIndex]
 			session.Clients = append(session.Clients[:playerIndex], session.Clients[playerIndex+1:]...)
-			session.Clients[0].PlayerType = playerTypeHost
-			logger.Info("Host left, player 2 has become host")
+			session.Clients[0].PlayerType = messages.PlayerTypeHost
+			logger.Info(fmt.Sprintf("[%s] Host left, partner player has become host", sID))
+			SocketSend(
+				&session.Clients[0],
+				// TODO: Add configurable player name
+				&messages.SocketData{Type: messages.ServerEventTypePlayerLeft},
+			)
 		} else {
+			// leavingClient := session.Clients[playerIndex]
 			session.Clients = append(session.Clients[:playerIndex], session.Clients[playerIndex+1:]...)
-			logger.Info(fmt.Sprintf("Player %s left, host remains", addr))
+			logger.Info(fmt.Sprintf("[%s] Player %s left, host remains", sID, addr))
+			SocketSend(
+				&session.Clients[0],
+				// TODO: Add configurable player name
+				&messages.SocketData{Type: messages.ServerEventTypePlayerLeft},
+			)
 		}
+		return nil, nil, nil
 	}
-	logger.Debug(fmt.Sprintf("Received %d bytes from %s: %v", n, addr, data))
+	sessionMutex.Unlock()
 	return session, player, data
 }
 
-func SocketSend(client *SocketClient, data *SocketData) {
+func SocketSend(client *SocketClient, data *messages.SocketData) {
 	logger := config.GetLogger()
 	if conn == nil {
 		logger.Error("Socket is not initialized")
@@ -205,11 +317,17 @@ func SocketSend(client *SocketClient, data *SocketData) {
 		return
 	}
 
+	if err := data.Validate(); err != nil {
+		logger.Error(fmt.Sprintf("Invalid data to send: %v", err))
+		return
+	}
+
 	buffer, err := json.Marshal(data)
 	if err != nil {
 		logger.Error(fmt.Sprintf("Error marshaling data: %v", err))
 		return
 	}
+	conn.SetWriteDeadline(time.Now().Add(time.Second * 5))
 	if _, err := conn.WriteToUDP(buffer, client.addr); err != nil {
 		logger.Error(fmt.Sprintf("Error sending data: %v", err))
 		return

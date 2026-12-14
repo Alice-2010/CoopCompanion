@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -88,6 +89,10 @@ func (c *Config) Validate() error {
 	// Log file
 	if slices.Contains(c.LoggingMethods, LoggingMethodFile) && c.LogFile == "" {
 		logger.Warn(fmt.Sprintf("File logging enabled but no log file specified, using default: %s", defaultLogFile))
+		c.LogFile = defaultLogFile
+	}
+	if !fs.ValidPath(c.LogFile) {
+		logger.Warn(fmt.Sprintf("Invalid log file path: %s, using default: %s", c.LogFile, defaultLogFile))
 		c.LogFile = defaultLogFile
 	}
 

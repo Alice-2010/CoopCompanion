@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"time"
 )
 
 func main() {
@@ -48,6 +49,8 @@ func main() {
 
 func handleMessages(closing chan bool) {
 	logger := config.GetLogger()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
 	logger.Info("Listening for UDP packets.")
 	for {
 		select {
@@ -55,12 +58,13 @@ func handleMessages(closing chan bool) {
 			logger.Info("Stopping UDP listener")
 			closing <- true
 			return
-		default:
+		case <-ticker.C:
+			logger.Debug("Performing heartbeat check for clients.")
+			network.ClientHeartbeatCheck()
 		}
-
 		session, player, data := network.SocketRecv()
 		if session == nil || player == nil || data == nil {
-			logger.Debug("Received nil session, player, or data. Skipping.")
+			// logger.Debug("Received nil session, player, or data. Skipping.")
 			continue
 		}
 
@@ -69,7 +73,7 @@ func handleMessages(closing chan bool) {
 			return c.PlayerType != player.PlayerType
 		})
 		if otherPlayer == nil {
-			logger.Error(fmt.Sprintf("No other player to forward data to for session %s", session.ID))
+			// logger.Debug(fmt.Sprintf("No other player to forward data to for session %s", session.ID))
 			continue
 		}
 		network.SocketSend(otherPlayer, data)

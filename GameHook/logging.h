@@ -14,8 +14,8 @@ typedef struct LogEntry
     LogLevel level;
 } LogEntry;
 
-void DebugLog(const char* msg);
-void DebugLogF(const char* fmt, ...);
+void Log(LogLevel level, const char* msg);
+void LogF(LogLevel level, const char* fmt, ...);
 void AppendLogEntry(const char* msg, LogLevel level);
 char* FormatLog(LogEntry entry);
 char* GetLogBuffer();

@@ -6,20 +6,20 @@
 
 static LogEntry g_logBuffer[4096] = {};
 
-void DebugLog(const char* msg)
+void Log(LogLevel level, const char* msg)
 {
     OutputDebugStringA(msg);
-    AppendLogEntry(msg, LOG_LEVEL_DEBUG);
+    AppendLogEntry(msg, level);
 }
 
-void DebugLogF(const char* fmt, ...)
+void LogF(LogLevel level, const char* fmt, ...)
 {
     char buffer[512];
     va_list args;
     va_start(args, fmt);
     _vsnprintf_s(buffer, _TRUNCATE, fmt, args);
     va_end(args);
-    DebugLog(buffer);
+    Log(level, buffer);
 }
 
 void AppendLogEntry(const char* msg, LogLevel level)

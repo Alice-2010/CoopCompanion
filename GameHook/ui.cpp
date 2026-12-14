@@ -1,23 +1,25 @@
 #include "ui.h"
 #include "hooks.h"
-#include "imgui/imgui.h"
 #include "logging.h"
 #include "socket.h"
-#include "imgui/imgui_impl_dx9.h"
-#include "imgui/imgui_impl_win32.h"
+#include "libs/imgui/imgui.h"
+#include "libs/imgui/imgui_impl_dx9.h"
+#include "libs/imgui/imgui_impl_win32.h"
 
 HWND g_gameWindow = nullptr;
 WNDPROC g_originalWndProc = nullptr;
 bool g_imguiInitialized = false;
 bool g_menuOpen = true;
 int g_overlayCursorShowCalls = 0;
+char g_uiSessionID[17] = "";
+char g_serverAddress[256] = "localhost:7243";
 
 void InitImGui(IDirect3DDevice9* device)
 {
     if (g_imguiInitialized)
         return;
 
-    DebugLog("CoopCompanion: InitImGui start.\n");
+    Log(LOG_LEVEL_DEBUG, "CoopCompanion: InitImGui start.\n");
 
     D3DDEVICE_CREATION_PARAMETERS params = {};
     if (SUCCEEDED(device->GetCreationParameters(&params)))
@@ -26,7 +28,7 @@ void InitImGui(IDirect3DDevice9* device)
     }
     else
     {
-        DebugLog("CoopCompanion: GetCreationParameters failed.\n");
+        Log(LOG_LEVEL_ERROR, "CoopCompanion: GetCreationParameters failed.\n");
     }
 
     if (!g_gameWindow)
@@ -34,7 +36,7 @@ void InitImGui(IDirect3DDevice9* device)
 
     if (!g_gameWindow)
     {
-        DebugLog("CoopCompanion: InitImGui no window handle.\n");
+        Log(LOG_LEVEL_ERROR, "CoopCompanion: InitImGui no window handle.\n");
         MessageBoxA(nullptr, "CoopCompanion: InitImGui no window handle.\n", "Error", MB_OK | MB_ICONERROR);
         return;
     }
@@ -68,12 +70,62 @@ void RenderImGui()
             {
                 if (IsSocketConnected())
                 {
-                    if (ImGui::Button("Disconnect from Companion")) SocketClose();
+                    std::string sessionID;
+                    {
+                        std::lock_guard<std::mutex> lock(g_sessionMutex);
+                        sessionID = g_sessionID;
+                    }
+                    if (sessionID.empty())
+                    {
+                        // TODO: Check if successfully connected to a session - store it's sessionID and display it here. If not connected to a session, display a message saying so.
+                        if (ImGui::Button("Host Session")) SocketSend(BuildSocketData("host", NULL));
+                        if (ImGui::Button("Join Session"))
+                        {
+                            json eventData = {{"session_id", g_uiSessionID}};
+                            SocketSend(BuildSocketData("join", &eventData));
+                        }
+                        ImGui::SameLine();
+                        ImGui::InputText(
+                            "Session ID to Join",
+                            g_uiSessionID,
+                            sizeof(g_uiSessionID),
+                            ImGuiInputTextFlags_CharsNoBlank
+                        );
+                    }
+                    else
+                    {
+                        ImGui::Text("Connected to session: %s", sessionID.c_str());
+                        if (ImGui::Button("Leave Session"))
+                        {
+                            json eventData = {{"session_id", sessionID}};
+                            SocketSend(BuildSocketData("leave", &eventData));
+                            std::lock_guard<std::mutex> lock(g_sessionMutex);
+                            g_sessionID.clear();
+                        }
+                    }
+                    if (ImGui::Button("Disconnect"))
+                    {
+                        if (!sessionID.empty())
+                        {
+                            json eventData = {{"session_id", sessionID}};
+                            SocketSend(BuildSocketData("leave", &eventData));
+                            std::lock_guard<std::mutex> lock(g_sessionMutex);
+                            g_sessionID.clear();
+                        }
+                        SocketClose();
+                    }
                     ImGui::Separator();
                 }
                 else
                 {
-                    if (ImGui::Button("Connect to Companion")) SocketConnect();
+                    if (ImGui::Button("Connect")) SocketConnect(g_serverAddress);
+                    ImGui::SameLine();
+                    ImGui::InputText(
+                        "Server Address in `host:port` format",
+                        g_serverAddress,
+                        sizeof(g_serverAddress),
+                        ImGuiInputTextFlags_CharsNoBlank
+                    );
                 }
                 ImGui::EndTabItem();
             }
@@ -86,7 +138,7 @@ void RenderImGui()
                     logBuffer,
                     sizeof(logBuffer), 
                     ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 16),
-                    ImGuiInputTextFlags_ReadOnly
+                    ImGuiInputTextFlags_ReadOnly|ImGuiInputTextFlags_WordWrap
                 );
                 ImGui::EndTabItem();
             }

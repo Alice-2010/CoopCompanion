@@ -1,10 +1,19 @@
 #pragma once
 
-#define SOCKET_SERVER "127.0.0.1"
-#define SOCKET_PORT "7243"
+#include "libs/nlohmann/json.hpp"
+
+#include <cstddef>
+#include <mutex>
+#include <string>
+
+using json = nlohmann::json;
+
+extern std::mutex g_sessionMutex;
+extern std::string g_sessionID;
 
 void SocketClose();
-void SocketConnect();
-void SocketRecv(char*);
-void SocketSend(const char*);
+void SocketConnect(const char*);
+int SocketRecv(char*, std::size_t);
+void SocketSend(const std::string&);
 bool IsSocketConnected();
+std::string BuildSocketData(const char*, const json*);
