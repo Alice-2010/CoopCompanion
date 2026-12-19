@@ -1,5 +1,5 @@
-#include "version.h"
-#include "../logging.h"
+#include "version.hpp"
+#include "logging.hpp"
 
 #include <windows.h>
 #include <bcrypt.h>

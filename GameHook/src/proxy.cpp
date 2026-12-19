@@ -1,6 +1,6 @@
-#include "proxy.h"
-#include "hooks.h"
-#include "logging.h"
+#include "proxy.hpp"
+#include "hooks.hpp"
+#include "logging.hpp"
 
 static HMODULE g_realD3D9 = nullptr;
 

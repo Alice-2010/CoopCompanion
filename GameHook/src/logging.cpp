@@ -1,4 +1,4 @@
-#include "logging.h"
+#include "logging.hpp"
 
 #include <windows.h>
 #include <stdio.h>

@@ -2,8 +2,6 @@
 
 #include <windows.h>
 #include <d3d9.h>
-#include <cstdint>
-#include <string.h>
 #include <winnt.h>
 
 using EndSceneFn = HRESULT(APIENTRY*)(IDirect3DDevice9*);

@@ -1,8 +1,11 @@
-#include "hooks.h"
-#include "logging.h"
-#include "proxy.h"
-#include "ui.h"
+#include "hooks.hpp"
+#include "logging.hpp"
+#include "proxy.hpp"
+#include "ui.hpp"
 #include "libs/imgui/imgui_impl_dx9.h"
+
+#include <cstdint>
+#include <string.h>
 
 LRESULT CALLBACK HookedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {

@@ -1,6 +1,6 @@
-#include "socket.h"
-#include "logging.h"
-#include "memory/version.h"
+#include "socket.hpp"
+#include "logging.hpp"
+#include "memory/version.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
