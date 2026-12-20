@@ -1,5 +1,5 @@
 -std=c++20
--I.
 -Iinclude
--Iinclude/memory
 -Ilibs/imgui
+-Ilibs/imgui/backends
+-Ilibs/nlohmann/json/include

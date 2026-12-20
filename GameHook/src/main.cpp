@@ -3,9 +3,10 @@
 #include "proxy.hpp"
 #include "ui.hpp"
 #include "socket.hpp"
-#include "libs/imgui/imgui.h"
-#include "libs/imgui/imgui_impl_dx9.h"
-#include "libs/imgui/imgui_impl_win32.h"
+
+#include <imgui.h>
+#include <imgui_impl_dx9.h>
+#include <imgui_impl_win32.h>
 
 DWORD WINAPI InitThread(LPVOID)
 {

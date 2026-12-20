@@ -2,9 +2,9 @@
 #include "hooks.hpp"
 #include "logging.hpp"
 #include "socket.hpp"
-#include "libs/imgui/imgui.h"
-#include "libs/imgui/imgui_impl_dx9.h"
-#include "libs/imgui/imgui_impl_win32.h"
+#include <imgui.h>
+#include <imgui_impl_dx9.h>
+#include <imgui_impl_win32.h>
 
 HWND g_gameWindow = nullptr;
 WNDPROC g_originalWndProc = nullptr;

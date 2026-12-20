@@ -1,7 +1,6 @@
 #pragma once
 
-#include "libs/imgui/imgui.h"
-
+#include <imgui.h>
 #include <windows.h>
 #include <d3d9.h>
 

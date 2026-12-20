@@ -1,7 +1,6 @@
 #pragma once
 
-#include "libs/nlohmann/json.hpp"
-
+#include <nlohmann/json.hpp>
 #include <cstddef>
 #include <mutex>
 #include <string>

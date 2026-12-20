@@ -2,8 +2,8 @@
 #include "logging.hpp"
 #include "proxy.hpp"
 #include "ui.hpp"
-#include "libs/imgui/imgui_impl_dx9.h"
 
+#include <imgui_impl_dx9.h>
 #include <cstdint>
 #include <string.h>
 

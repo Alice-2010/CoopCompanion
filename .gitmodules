@@ -1,0 +1,6 @@
+[submodule "GameHook/libs/imgui"]
+	path = GameHook/libs/imgui
+	url = https://github.com/ocornut/imgui.git
+[submodule "GameHook/libs/nlohmann/json"]
+	path = GameHook/libs/nlohmann/json
+	url = https://github.com/nlohmann/json.git
