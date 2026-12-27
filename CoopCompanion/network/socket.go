@@ -169,7 +169,7 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 	logger.Debug(fmt.Sprintf("Received %d bytes from %s: %s", n, addr, rawData))
 
 	data := new(messages.SocketData)
-	if err := json.Unmarshal(b[:n], data); err != nil {
+	if err := data.UnmarshalJSON(b[:n]); err != nil {
 		logger.Error(fmt.Sprintf("Error unmarshaling data: %v", err))
 		return
 	}
@@ -185,7 +185,7 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 	)
 
 	// Handle new player joining a session or creating a new session
-	if playerIndex == -1 && (data.Type == messages.ClientEventTypeJoin || data.Type == messages.ClientEventTypeHost) {
+	if playerIndex == -1 {
 		sessionMutex.Lock()
 		switch data.Type {
 		case messages.ClientEventTypeJoin:
@@ -194,6 +194,13 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 			session, ok := sessions[sessionID]
 			if !ok {
 				logger.Error(fmt.Sprintf("[%s] Session does not exist", sessionID))
+				SocketSend(
+					&SocketClient{addr: addr},
+					&messages.SocketData{
+						Type: messages.ServerEventTypeJoinDeclined,
+						Data: messages.ServerEventDataJoinDeclined{Reason: "Session does not exist", SessionID: sessionID},
+					},
+				)
 				sessionMutex.Unlock()
 				return
 			}
@@ -246,19 +253,17 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 			SocketSend(
 				&client,
 				&messages.SocketData{
-					Type: messages.ServerEventTypeJoinAccepted,
-					Data: messages.ServerEventDataJoinAccepted{SessionID: sessionID},
+					Type: messages.ServerEventTypeHostAccepted,
+					Data: messages.ServerEventDataHostAccepted{SessionID: sessionID},
 				},
 			)
+		default:
+			// Only join/host events are accepted from players not in a session already
+			sessionMutex.Unlock()
+			logger.Debug(fmt.Sprintf("Ignoring data from unknown client %s", addr))
+			return
 		}
 		sessionMutex.Unlock()
-	} else if data.Type == messages.ClientEventTypeHeartbeat {
-		sessionMutex.Lock()
-		defer sessionMutex.Unlock()
-		sessions[sID].Clients[playerIndex].LastSeen = time.Now()
-		logger.Debug(fmt.Sprintf("[%s] Heartbeat received from %s", sID, addr))
-		// We don't want to forward heartbeat messages to the other client
-		return
 	}
 
 	// Get the newly joined client session and player information
@@ -267,15 +272,18 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 		func(c SocketClient) bool { return c.addr.String() == addr.String() },
 	)
 
-	if sID == "" || session == nil || playerIndex == -1 || player == nil {
-		logger.Error(fmt.Sprintf("Ignoring data from unknown client %s", addr))
+	sessionMutex.Lock()
+	sessions[sID].Clients[playerIndex].LastSeen = time.Now()
+	sessionMutex.Unlock()
+	if data.Type == messages.ClientEventTypeHeartbeat {
+		logger.Debug(fmt.Sprintf("[%s] Heartbeat received from %s", sID, addr))
+		// We don't want to forward heartbeat messages to the other client
 		return
 	}
 
-	// Handle actual events from clients
-	sessionMutex.Lock()
 	switch data.Type {
 	case messages.ClientEventTypeLeave:
+		sessionMutex.Lock()
 		sessionID := data.Data.(messages.ClientEventDataLeave).SessionID
 		if sessionID != sID {
 			logger.Error(fmt.Sprintf("[%s] Player %s sent leave event for wrong session %s", sID, addr, sessionID))
@@ -290,6 +298,7 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 			// leavingClient := session.Clients[playerIndex]
 			session.Clients = append(session.Clients[:playerIndex], session.Clients[playerIndex+1:]...)
 			session.Clients[0].PlayerType = messages.PlayerTypeHost
+			sessions[sID] = *session
 			logger.Info(fmt.Sprintf("[%s] Host left, partner player has become host", sID))
 			SocketSend(
 				&session.Clients[0],
@@ -299,6 +308,7 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 		} else {
 			// leavingClient := session.Clients[playerIndex]
 			session.Clients = append(session.Clients[:playerIndex], session.Clients[playerIndex+1:]...)
+			sessions[sID] = *session
 			logger.Info(fmt.Sprintf("[%s] Player %s left, host remains", sID, addr))
 			SocketSend(
 				&session.Clients[0],
@@ -306,12 +316,9 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 				&messages.SocketData{Type: messages.ServerEventTypePlayerLeft},
 			)
 		}
+		sessionMutex.Unlock()
 		return
-	}
-	sessionMutex.Unlock()
-
-	// TODO: Sending player inputs
-	if false {
+	case messages.ClientEventTypeInputStateSend:
 		_, otherPlayer := GetClientFunc(*session, func(c SocketClient) bool {
 			return c.PlayerType != player.PlayerType
 		})
@@ -319,6 +326,7 @@ func handleEvent(addr *net.UDPAddr, b []byte, n int) {
 			// logger.Debug(fmt.Sprintf("No other player to forward data to for session %s", session.ID))
 			return
 		}
+		data.Type = messages.ServerEventTypeInputStateReceive
 		SocketSend(otherPlayer, data)
 	}
 }

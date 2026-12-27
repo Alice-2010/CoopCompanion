@@ -8,3 +8,6 @@
 
 const char* GetGameHash();
 int GetBaseAddress(const char*);
+
+static const char* g_sGameHash = GetGameHash();
+static int g_iBaseAddress = GetBaseAddress(g_sGameHash);

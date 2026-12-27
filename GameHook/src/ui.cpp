@@ -2,9 +2,16 @@
 #include "hooks.hpp"
 #include "logging.hpp"
 #include "socket.hpp"
+#include "controller/controller.hpp"
+#include "memory/input.hpp"
+
+#include <Xinput.h>
 #include <imgui.h>
 #include <imgui_impl_dx9.h>
 #include <imgui_impl_win32.h>
+#include <sysinfoapi.h>
+#include <winuser.h>
+#include <cstring>
 
 HWND g_gameWindow = nullptr;
 WNDPROC g_originalWndProc = nullptr;
@@ -13,6 +20,8 @@ bool g_menuOpen = true;
 int g_overlayCursorShowCalls = 0;
 char g_uiSessionID[17] = "";
 char g_serverAddress[256] = "localhost:7243";
+ULONGLONG g_lastHeartbeatTime = 0;
+XINPUT_STATE lastInputState;
 
 void InitImGui(IDirect3DDevice9* device)
 {
@@ -71,39 +80,65 @@ void RenderImGui()
                 if (IsSocketConnected())
                 {
                     std::string sessionID;
+                    std::string sessionMessage;
                     {
                         std::lock_guard<std::mutex> lock(g_sessionMutex);
                         sessionID = g_sessionID;
+                        sessionMessage = g_sessionMessage;
                     }
                     if (sessionID.empty())
                     {
-                        // TODO: Check if successfully connected to a session - store it's sessionID and display it here. If not connected to a session, display a message saying so.
-                        if (ImGui::Button("Host Session")) SocketSend(BuildSocketData("host", NULL));
-                        if (ImGui::Button("Join Session"))
-                        {
-                            json eventData = {{"session_id", g_uiSessionID}};
-                            SocketSend(BuildSocketData("join", &eventData));
-                        }
-                        ImGui::SameLine();
+                        ImGui::Text("Session ID");
                         ImGui::InputText(
-                            "Session ID to Join",
+                            "##sessionIDInput",
                             g_uiSessionID,
                             sizeof(g_uiSessionID),
                             ImGuiInputTextFlags_CharsNoBlank
                         );
+                        if (ImGui::Button("Join Session"))
+                        {
+                            if (g_uiSessionID[0] == '\0')
+                            {
+                                std::lock_guard<std::mutex> lock(g_sessionMutex);
+                                g_sessionMessage = "Enter a session ID first.";
+                            }
+                            else
+                            {
+                                {
+                                    std::lock_guard<std::mutex> lock(g_sessionMutex);
+                                    g_sessionMessage = "Joining session...";
+                                }
+                                json eventData = {{"session_id", g_uiSessionID}};
+                                SocketSend(BuildSocketData("join", &eventData));
+                            }
+                        }
+                        if (!sessionMessage.empty())
+                            ImGui::TextWrapped("%s", sessionMessage.c_str());
+                        if (ImGui::Button("Host Session")) SocketSend(BuildSocketData("host", NULL));
                     }
                     else
                     {
-                        ImGui::Text("Connected to session: %s", sessionID.c_str());
+                        std::string sessionIDBuffer = sessionID;
+                        ImGui::Text("Connected to session:");
+                        ImGui::SameLine();
+                        ImGui::InputText(
+                            "##sessionID",
+                            sessionIDBuffer.data(),
+                            sessionIDBuffer.size() + 1,
+                            ImGuiInputTextFlags_ReadOnly
+                        );
                         if (ImGui::Button("Leave Session"))
                         {
                             json eventData = {{"session_id", sessionID}};
                             SocketSend(BuildSocketData("leave", &eventData));
                             std::lock_guard<std::mutex> lock(g_sessionMutex);
                             g_sessionID.clear();
+                            playerType = ' ';
+                            g_lastHeartbeatTime = 0;
                         }
                     }
-                    if (ImGui::Button("Disconnect"))
+                    ImGui::Separator();
+                    if (ImGui::Button("Disconnect from Server"))
                     {
                         if (!sessionID.empty())
                         {
@@ -112,20 +147,22 @@ void RenderImGui()
                             std::lock_guard<std::mutex> lock(g_sessionMutex);
                             g_sessionID.clear();
                         }
+                        playerType = ' ';
+                        g_lastHeartbeatTime = 0;
                         SocketClose();
                     }
                     ImGui::Separator();
                 }
                 else
                 {
-                    if (ImGui::Button("Connect")) SocketConnect(g_serverAddress);
-                    ImGui::SameLine();
+                    ImGui::Text("Server Address");
                     ImGui::InputText(
-                        "Server Address in `host:port` format",
+                        "##serverAddr",
                         g_serverAddress,
                         sizeof(g_serverAddress),
                         ImGuiInputTextFlags_CharsNoBlank
                     );
+                    if (ImGui::Button("Connect")) SocketConnect(g_serverAddress);
                 }
                 ImGui::EndTabItem();
             }
@@ -136,9 +173,9 @@ void RenderImGui()
                 ImGui::InputTextMultiline(
                     "##Logs",
                     logBuffer,
-                    sizeof(logBuffer), 
+                    std::strlen(logBuffer) + 1,
                     ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 16),
-                    ImGuiInputTextFlags_ReadOnly|ImGuiInputTextFlags_WordWrap
+                    ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap
                 );
                 ImGui::EndTabItem();
             }
@@ -150,6 +187,54 @@ void RenderImGui()
     ImGui::EndFrame();
     ImGui::Render();
     ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+
+    if (IsSocketConnected() && playerType != ' ')
+    {
+        // Send heartbeat before input flood so it is less likely to be dropped.
+        const ULONGLONG currentTime = GetTickCount64();
+        if (g_lastHeartbeatTime == 0 || currentTime - g_lastHeartbeatTime >= 10000)
+        {
+            SocketSend(BuildSocketData("heartbeat", nullptr));
+            g_lastHeartbeatTime = currentTime;
+        }
+
+        int inputDevices = GetInputDevicesInEdit();
+        XINPUT_STATE gamepadState = {};
+        bool hasGamepadState = false;
+        if (
+            inputDevices == INPUT_DEVICE_EDIT_P1_KBM ||
+            inputDevices == INPUT_DEVICE_EDIT_P1_KBM_P2_PAD1 ||
+            inputDevices == INPUT_DEVICE_EDIT_P1_KBM_P2_PAD2
+        )
+        {
+            WIN32_CKKeyboard keyboardState = GetKeyboardState();
+            gamepadState = LocaliseKeyboard(keyboardState);
+            hasGamepadState = true;
+        }
+        else if (inputDevices != INPUT_DEVICE_EDIT_UNASSIGNED)
+        {
+            gamepadState = LocaliseGamepad(0);
+            hasGamepadState = true;
+        }
+
+        if (hasGamepadState && std::memcmp(&lastInputState, &gamepadState, sizeof(gamepadState)) != 0)
+        {
+            json eventData = {
+                {"dwPacketNumber", gamepadState.dwPacketNumber},
+                {"gamepad", {
+                    {"wButtons", gamepadState.Gamepad.wButtons},
+                    {"bLeftTrigger", gamepadState.Gamepad.bLeftTrigger},
+                    {"bRightTrigger", gamepadState.Gamepad.bRightTrigger},
+                    {"sThumbLX", gamepadState.Gamepad.sThumbLX},
+                    {"sThumbLY", gamepadState.Gamepad.sThumbLY},
+                    {"sThumbRX", gamepadState.Gamepad.sThumbRX},
+                    {"sThumbRY", gamepadState.Gamepad.sThumbRY},
+                }}
+            };
+            SocketSend(BuildSocketData("input_state_send", &eventData));
+            lastInputState = gamepadState;
+        }
+    }
 }
 
 void SetOverlayCursorVisible(bool visible)
@@ -186,6 +271,55 @@ void RenderOverlay(IDirect3DDevice9* device, bool wrapBeginScene)
     if (GetAsyncKeyState(VK_INSERT) & 1)
     {
         g_menuOpen = !g_menuOpen;
+    }
+
+    // If player hits backspace, and player is in control setup menu
+    // then configure the emulated controller
+    if (GetAsyncKeyState(VK_BACK) & 1)
+    {
+        if (playerType == ' ')
+        {
+            // TODO: Notify user they need to be connected to a session
+        }
+        else
+        {
+            int p1Device = GetInputDeviceP1();
+            if (p1Device == INPUT_DEVICE_EDITING)
+            {
+                int combinedDevices = GetInputDevicesInEdit();
+                if (combinedDevices == INPUT_DEVICE_EDIT_UNASSIGNED)
+                {
+                    SetInputDevicesInEdit(INPUT_DEVICE_EDIT_P1_KBM);
+                    combinedDevices = INPUT_DEVICE_EDIT_P1_KBM;
+                }
+
+                int device = -1;
+                if (playerType == 'h')
+                {
+                    if (combinedDevices == INPUT_DEVICE_EDIT_P1_KBM || combinedDevices == INPUT_DEVICE_EDIT_P1_KBM_P2_PAD2)
+                        device = INPUT_DEVICE_EDIT_P1_KBM_P2_PAD1;
+                    else if (combinedDevices == INPUT_DEVICE_EDIT_P1_PAD1 || combinedDevices == INPUT_DEVICE_EDIT_P1_PAD1_P2_KBM)
+                        device = INPUT_DEVICE_EDIT_P1_PAD1_P2_PAD2;
+                    else if (combinedDevices == INPUT_DEVICE_EDIT_P1_PAD2 || combinedDevices == INPUT_DEVICE_EDIT_P1_PAD2_P2_KBM)
+                        device = INPUT_DEVICE_EDIT_P1_PAD2_P2_PAD1;
+                }
+                else if (playerType == 'c')
+                {
+                    if (combinedDevices == INPUT_DEVICE_EDIT_P1_KBM || combinedDevices == INPUT_DEVICE_EDIT_P1_KBM_P2_PAD1)
+                        device = INPUT_DEVICE_EDIT_P1_PAD1_P2_KBM;
+                    else if (combinedDevices == INPUT_DEVICE_EDIT_P1_PAD1 || combinedDevices == INPUT_DEVICE_EDIT_P1_PAD1_P2_KBM)
+                        device = INPUT_DEVICE_EDIT_P1_PAD1_P2_PAD2;
+                    else if (combinedDevices == INPUT_DEVICE_EDIT_P1_PAD2 || combinedDevices == INPUT_DEVICE_EDIT_P1_PAD2_P2_KBM)
+                        device = INPUT_DEVICE_EDIT_P1_PAD1_P2_PAD2;
+                }
+                if (device != -1)
+                    SetInputDevicesInEdit(device);
+            }
+            else
+            {
+                // TODO: Notify user they need to be in edit control menu?
+            }
+        }
     }
 
     SetOverlayCursorVisible(g_menuOpen);

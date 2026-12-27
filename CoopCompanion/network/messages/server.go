@@ -4,6 +4,10 @@ import (
 	"errors"
 )
 
+type ServerEventDataHostAccepted struct {
+	SessionID string `json:"session_id"`
+}
+
 type ServerEventDataJoinAccepted struct {
 	SessionID string `json:"session_id"`
 }
@@ -22,6 +26,13 @@ type ServerEventDataJoinDeclined struct {
 
 type ServerEventDataForceDisconnect struct {
 	Reason string `json:"reason"`
+}
+
+func (e ServerEventDataHostAccepted) Validate() error {
+	if e.SessionID == "" {
+		return errors.New("session_id is required")
+	}
+	return nil
 }
 
 func (e ServerEventDataJoinAccepted) Validate() error {

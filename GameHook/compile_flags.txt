@@ -1,5 +1,9 @@
 -std=c++20
+-D_X86_
 -Iinclude
 -Ilibs/imgui
 -Ilibs/imgui/backends
 -Ilibs/nlohmann/json/include
+-Ilibs/ViGEmClient/src
+-Ilibs/ViGEmClient/include
+-Ilibs/ViGEmClient/include/km

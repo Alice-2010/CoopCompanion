@@ -4,3 +4,6 @@
 [submodule "GameHook/libs/nlohmann/json"]
 	path = GameHook/libs/nlohmann/json
 	url = https://github.com/nlohmann/json.git
+[submodule "GameHook/libs/ViGEmClient"]
+	path = GameHook/libs/ViGEmClient
+	url = https://github.com/nefarius/ViGEmClient.git

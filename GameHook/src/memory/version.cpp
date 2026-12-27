@@ -118,6 +118,9 @@ const char* GetGameHash() {
 }
 
 int GetBaseAddress(const char* gameHash) {
+    if (!gameHash) {
+        return -1;
+    }
     if (strcmp(gameHash, GameHashSteam) == 0) {
         return BaseAddressSteam;
     }

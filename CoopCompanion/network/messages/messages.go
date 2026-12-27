@@ -27,16 +27,19 @@ const (
 	PlayerTypePartner
 
 	// Event types for client-server communication
-	ClientEventTypeHost      EventType = "host"
-	ClientEventTypeJoin      EventType = "join"
-	ClientEventTypeLeave     EventType = "leave"
-	ClientEventTypeHeartbeat EventType = "heartbeat"
+	ClientEventTypeHost           EventType = "host"
+	ClientEventTypeJoin           EventType = "join"
+	ClientEventTypeLeave          EventType = "leave"
+	ClientEventTypeHeartbeat      EventType = "heartbeat"
+	ClientEventTypeInputStateSend EventType = "input_state_send"
 
-	ServerEventTypeJoinAccepted    EventType = "join_accepted"
-	ServerEventTypeJoinDeclined    EventType = "join_declined"
-	ServerEventTypePlayerJoined    EventType = "player_joined"
-	ServerEventTypePlayerLeft      EventType = "player_left"
-	ServerEventTypeForceDisconnect EventType = "force_disconnect"
+	ServerEventTypeHostAccepted      EventType = "host_accepted"
+	ServerEventTypeJoinAccepted      EventType = "join_accepted"
+	ServerEventTypeJoinDeclined      EventType = "join_declined"
+	ServerEventTypePlayerJoined      EventType = "player_joined"
+	ServerEventTypePlayerLeft        EventType = "player_left"
+	ServerEventTypeForceDisconnect   EventType = "force_disconnect"
+	ServerEventTypeInputStateReceive EventType = "input_state_receive"
 
 	// SHA256 hash of the game version, used to ensure that players are running the same version of the game
 	gameVersionHashSteam     GameVersionHash = "73B5DC089D2A9678A2BD519647986F23E5C705ADDDA4981029774CA179625B68"
@@ -49,18 +52,24 @@ var (
 		ClientEventTypeJoin,
 		ClientEventTypeLeave,
 		ClientEventTypeHeartbeat,
+		ClientEventTypeInputStateSend,
+		ServerEventTypeHostAccepted,
 		ServerEventTypeJoinAccepted,
 		ServerEventTypeJoinDeclined,
 		ServerEventTypePlayerJoined,
 		ServerEventTypePlayerLeft,
 		ServerEventTypeForceDisconnect,
+		ServerEventTypeInputStateReceive,
 	}
 	eventTypeToDataType = map[EventType]reflect.Type{
-		ClientEventTypeJoin:            reflect.TypeFor[ClientEventDataJoin](),
-		ClientEventTypeLeave:           reflect.TypeFor[ClientEventDataLeave](),
-		ServerEventTypeJoinAccepted:    reflect.TypeFor[ServerEventDataJoinAccepted](),
-		ServerEventTypeJoinDeclined:    reflect.TypeFor[ServerEventDataJoinDeclined](),
-		ServerEventTypeForceDisconnect: reflect.TypeFor[ServerEventDataForceDisconnect](),
+		ClientEventTypeJoin:              reflect.TypeFor[ClientEventDataJoin](),
+		ClientEventTypeLeave:             reflect.TypeFor[ClientEventDataLeave](),
+		ClientEventTypeInputStateSend:    reflect.TypeFor[ClientEventDataInputStateSend](),
+		ServerEventTypeHostAccepted:      reflect.TypeFor[ServerEventDataHostAccepted](),
+		ServerEventTypeJoinAccepted:      reflect.TypeFor[ServerEventDataJoinAccepted](),
+		ServerEventTypeJoinDeclined:      reflect.TypeFor[ServerEventDataJoinDeclined](),
+		ServerEventTypeForceDisconnect:   reflect.TypeFor[ServerEventDataForceDisconnect](),
+		ServerEventTypeInputStateReceive: reflect.TypeFor[ClientEventDataInputStateSend](),
 	}
 	gameVersionHashes = []GameVersionHash{
 		gameVersionHashSteam,
@@ -120,7 +129,7 @@ func (s *SocketData) UnmarshalJSON(packet []byte) error {
 
 func isClientEventType(eventType EventType) bool {
 	switch eventType {
-	case ClientEventTypeHost, ClientEventTypeJoin, ClientEventTypeLeave, ClientEventTypeHeartbeat:
+	case ClientEventTypeHost, ClientEventTypeJoin, ClientEventTypeLeave, ClientEventTypeHeartbeat, ClientEventTypeInputStateSend:
 		return true
 	default:
 		return false
@@ -136,6 +145,7 @@ func (s *SocketData) Validate() error {
 	if isClientEventType(s.Type) && !slices.Contains(gameVersionHashes, s.Version) {
 		return errors.New("invalid game version")
 	}
+	// TODO: Validate client DLL versions here too - for compatibility between clients and server
 	dataType, eventHasData := eventTypeToDataType[s.Type]
 	if s.Data == nil && eventHasData {
 		return errors.New("data is required for this event type")

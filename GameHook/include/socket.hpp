@@ -9,6 +9,8 @@ using json = nlohmann::json;
 
 extern std::mutex g_sessionMutex;
 extern std::string g_sessionID;
+extern std::string g_sessionMessage;
+extern char playerType;
 
 void SocketClose();
 void SocketConnect(const char*);
