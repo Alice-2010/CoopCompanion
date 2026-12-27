@@ -137,11 +137,11 @@ func SocketClose() {
 	conn.Close()
 }
 
-func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
+func SocketRecv() {
 	logger := config.GetLogger()
 	if conn == nil {
 		logger.Error("Socket is not initialized")
-		return nil, nil, nil
+		return
 	}
 	b := make([]byte, 1024)
 
@@ -151,25 +151,31 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 	if err != nil {
 		if errors.Is(err, net.ErrClosed) {
 			logger.Error("Socket is closed")
-			return nil, nil, nil
+			return
 		} else if errors.Is(err, os.ErrDeadlineExceeded) {
 			// Timeout occurred, continue to the next iteration to check for closing signal
-			return nil, nil, nil
+			return
 		}
 		logger.Error(fmt.Sprintf("Error receiving data: %v", err))
-		return nil, nil, nil
+		return
 	}
+
+	go handleEvent(addr, b, n)
+}
+
+func handleEvent(addr *net.UDPAddr, b []byte, n int) {
+	logger := config.GetLogger()
 	rawData := json.RawMessage(bytes.TrimSpace(b[:n]))
 	logger.Debug(fmt.Sprintf("Received %d bytes from %s: %s", n, addr, rawData))
 
 	data := new(messages.SocketData)
 	if err := json.Unmarshal(b[:n], data); err != nil {
 		logger.Error(fmt.Sprintf("Error unmarshaling data: %v", err))
-		return nil, nil, nil
+		return
 	}
 	if err := data.Validate(); err != nil {
 		logger.Error(fmt.Sprintf("Invalid data received: %v", err))
-		return nil, nil, nil
+		return
 	}
 
 	// Determine which client sent the data
@@ -189,7 +195,7 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 			if !ok {
 				logger.Error(fmt.Sprintf("[%s] Session does not exist", sessionID))
 				sessionMutex.Unlock()
-				return nil, nil, nil
+				return
 			}
 			if len(session.Clients) >= 2 {
 				logger.Error(fmt.Sprintf("[%s] Session is full", sessionID))
@@ -201,7 +207,7 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 					},
 				)
 				sessionMutex.Unlock()
-				return nil, nil, nil
+				return
 			}
 			now := time.Now()
 			client := SocketClient{addr: addr, ConnectedAt: now, LastSeen: now, PlayerType: messages.PlayerTypePartner}
@@ -252,7 +258,7 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 		sessions[sID].Clients[playerIndex].LastSeen = time.Now()
 		logger.Debug(fmt.Sprintf("[%s] Heartbeat received from %s", sID, addr))
 		// We don't want to forward heartbeat messages to the other client
-		return nil, nil, nil
+		return
 	}
 
 	// Get the newly joined client session and player information
@@ -263,7 +269,7 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 
 	if sID == "" || session == nil || playerIndex == -1 || player == nil {
 		logger.Error(fmt.Sprintf("Ignoring data from unknown client %s", addr))
-		return nil, nil, nil
+		return
 	}
 
 	// Handle actual events from clients
@@ -274,7 +280,7 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 		if sessionID != sID {
 			logger.Error(fmt.Sprintf("[%s] Player %s sent leave event for wrong session %s", sID, addr, sessionID))
 			sessionMutex.Unlock()
-			return nil, nil, nil
+			return
 		}
 		logger.Info(fmt.Sprintf("[%s] Client %s left the game", sID, addr))
 		if len(session.Clients) == 1 {
@@ -300,10 +306,21 @@ func SocketRecv() (*Session, *SocketClient, *messages.SocketData) {
 				&messages.SocketData{Type: messages.ServerEventTypePlayerLeft},
 			)
 		}
-		return nil, nil, nil
+		return
 	}
 	sessionMutex.Unlock()
-	return session, player, data
+
+	// TODO: Sending player inputs
+	if false {
+		_, otherPlayer := GetClientFunc(*session, func(c SocketClient) bool {
+			return c.PlayerType != player.PlayerType
+		})
+		if otherPlayer == nil {
+			// logger.Debug(fmt.Sprintf("No other player to forward data to for session %s", session.ID))
+			return
+		}
+		SocketSend(otherPlayer, data)
+	}
 }
 
 func SocketSend(client *SocketClient, data *messages.SocketData) {

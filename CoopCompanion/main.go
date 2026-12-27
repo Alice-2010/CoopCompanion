@@ -62,20 +62,6 @@ func handleMessages(closing chan bool) {
 			logger.Debug("Performing heartbeat check for clients.")
 			network.ClientHeartbeatCheck()
 		}
-		session, player, data := network.SocketRecv()
-		if session == nil || player == nil || data == nil {
-			// logger.Debug("Received nil session, player, or data. Skipping.")
-			continue
-		}
-
-		// Forward the data to the other client
-		_, otherPlayer := network.GetClientFunc(*session, func(c network.SocketClient) bool {
-			return c.PlayerType != player.PlayerType
-		})
-		if otherPlayer == nil {
-			// logger.Debug(fmt.Sprintf("No other player to forward data to for session %s", session.ID))
-			continue
-		}
-		network.SocketSend(otherPlayer, data)
+		network.SocketRecv()
 	}
 }
